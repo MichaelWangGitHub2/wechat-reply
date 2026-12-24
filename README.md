@@ -563,3 +563,64 @@ macOS 官方微信不提供机器人 API，`local` 通道从桌面客户端两�
 ## 开源协议
 
 本项目基于 **GPL-3.0-or-later** 协议开源，详见 [LICENSE](LICENSE)。其中 `local` 通道原生发送模块改编自 GPL-3.0 开源代码，来源声明见 [`wxbot/transport/local/setup/NATIVE_SEND_NOTICE.md`](wxbot/transport/local/setup/NATIVE_SEND_NOTICE.md)。
+
+---
+
+## Windows Desktop 适配
+
+Windows 上请通过 Docker Compose 部署（`uvx wechat-reply setup` 依赖 Homebrew / launchd / systemd，仅支持 macOS 与 Linux）。默认编排在 Windows 上有两处平台差异，本仓库提供 `Dockerfile.win` 与 `docker-compose.override.yml` 两个补丁文件，按下面顺序操作即可。
+
+### 1. Docker Desktop 设置
+
+1. 使用 Docker Desktop **4.34 及以上**版本，切换到 **Linux 容器**（WSL2 后端），并登录 Docker 账号。
+2. 打开 **Settings → Resources → Network**，勾选 **Enable host networking**，点 **Apply & restart** 重启 Docker Desktop。
+3. 确认 **Enhanced Container Isolation** 未开启（与 host networking 互斥）。
+
+> [!NOTE]
+> 为什么需要这两个补丁：Docker Desktop 的 host networking 只把容器绑定 `0.0.0.0` 的端口转发到 Windows 本机，而管理面板 `panel/server.py` 默认只监听 `127.0.0.1`；另外 Windows 挂载目录走 `9p` 文件系统，SQLite WAL 锁不可靠，会让 `agent-wechat` 创建账号返回 HTTP 500。`Dockerfile.win` 把面板监听改为 `0.0.0.0`，`docker-compose.override.yml` 把 `agent-wechat` 的数据目录迁到 Docker named volume（WSL2 原生 ext4）。
+
+### 2. 初始化部署目录（PowerShell）
+
+```powershell
+New-Item -ItemType Directory -Path wechat-reply -Force | Out-Null
+Set-Location wechat-reply
+
+# init 只写配置文件，使用已适配的镜像即可；不要加 -u "$(id -u):$(id -g)"
+docker run --rm -v "${PWD}:/out" michaelnext/wechat-reply:v0.1.0 init
+```
+
+`init` 会生成 `docker-compose.yml`、`scripts/docker-seccomp.json`、`.env` 和数据目录。在 `.env` 中确认 / 补齐：
+
+```ini
+WXBOT_UID=1000
+WXBOT_GID=1000
+WXBOT_IMAGE=michaelnext/wechat-reply:v0.1.0
+```
+
+把本仓库根目录的 `Dockerfile.win` 和 `docker-compose.override.yml` 复制到当前部署目录。
+
+### 3. 若从旧的 Windows 目录挂载迁移数据
+
+旧部署把 `agent-wechat` 数据放在 `./agent-wechat`（9p 挂载），需要先迁到 named volume；全新安装可跳过本步。
+
+```powershell
+docker volume create wechat-reply-agent-wechat
+docker run --rm -u root -v "${PWD}/agent-wechat:/src" -v "wechat-reply-agent-wechat:/dst" --entrypoint "" michaelnext/wechat-reply:v0.1.0 sh -c 'cp -a /src/. /dst/ && chown -R 1000:1000 /dst && chmod 700 /dst /dst/accounts /dst/daemon'
+```
+
+### 4. 启动并验证
+
+```powershell
+docker compose up -d --force-recreate
+docker compose ps
+docker exec wechat-reply-agent-wechat-1 wx-native daemon doctor
+```
+
+`daemon doctor` 中 `disk.filesystem` 应显示 `Filesystem type: ext4`（而不是 `9p`）。浏览器打开 <http://127.0.0.1:8766/agent>，用助手号的手机微信扫码登录并配置模型密钥。
+
+### 5. 注意事项
+
+- `agent-wechat` 守护进程的 `--listen` 被限制为回环地址（非 TLS 网络监听需要 `--network-listen`），不要改成 `0.0.0.0:6174`；面板与机器人通过同一 host 网络命名空间的 `127.0.0.1:6174` 访问它，Windows 侧只需访问面板的 8766 端口。
+- 面板无内置鉴权，改绑 `0.0.0.0` 后建议用 Windows 防火墙限制 8766 端口，不要暴露到公网或不可信网络。
+- 若后续升级上游镜像，重新执行 `docker build --pull -f Dockerfile.win -t wechat-reply:win .` 并把 `.env` 的 `WXBOT_IMAGE` 指向新镜像，再 `docker compose up -d --force-recreate`。
+- 微信扫码登录依赖站点可达性，Windows 若开了代理或出口 IP 被风控，先关闭代理或换家用网络再试。
