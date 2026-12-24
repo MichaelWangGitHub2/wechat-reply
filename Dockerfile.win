@@ -1,0 +1,5 @@
+FROM ghcr.io/hanssjtu/wechat-reply:latest
+USER root
+RUN sed -i 's/("127.0.0.1", port)/("0.0.0.0", port)/' /app/panel/server.py \
+    && grep -q '("0.0.0.0", port)' /app/panel/server.py
+USER wxbot

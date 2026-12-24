@@ -1,0 +1,23 @@
+# Windows Docker Desktop 适配：agent-wechat 数据目录改用 named volume
+# Windows bind mount 为 9p 文件系统，SQLite WAL 锁不可靠，会导致创建账号返回 HTTP 500
+services:
+  agent-wechat:
+    volumes:
+      - agent-wechat-data:/var/lib/agent-wechat
+  monitor:
+    volumes:
+      - ./data:/app/data
+      - ./secrets:/app/secrets
+      - ./config:/app/config
+      - agent-wechat-data:/var/lib/agent-wechat:ro
+  panel:
+    volumes:
+      - ./data:/app/data
+      - ./secrets:/app/secrets
+      - ./config:/app/config
+      - agent-wechat-data:/var/lib/agent-wechat:ro
+
+volumes:
+  agent-wechat-data:
+    external: true
+    name: wechat-reply-agent-wechat
