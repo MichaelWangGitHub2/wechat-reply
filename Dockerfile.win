@@ -1,5 +1,6 @@
 FROM ghcr.io/hanssjtu/wechat-reply:latest
 USER root
 RUN sed -i 's/("127.0.0.1", port)/("0.0.0.0", port)/' /app/panel/server.py \
-    && grep -q '("0.0.0.0", port)' /app/panel/server.py
+    && grep -q '("0.0.0.0", port)' /app/panel/server.py \
+    && /app/.venv/bin/python -c 'p="/app/ai/http.py"; s=open(p).read(); old="    return usage.post(m.provider, api, m.name, url, action=action, send=send, timeout=float(timeout), **kw)"; new="    if m.options.get(\"proxy\"):\n        kw[\"proxy\"] = m.options[\"proxy\"]\n" + old; assert old in s, "ai/http.py post() changed"; open(p,"w").write(s.replace(old,new,1))'
 USER wxbot

@@ -577,7 +577,7 @@ Windows 上请通过 Docker Compose 部署（`uvx wechat-reply setup` 依赖 Hom
 3. 确认 **Enhanced Container Isolation** 未开启（与 host networking 互斥）。
 
 > [!NOTE]
-> 为什么需要这两个补丁：Docker Desktop 的 host networking 只把容器绑定 `0.0.0.0` 的端口转发到 Windows 本机，而管理面板 `panel/server.py` 默认只监听 `127.0.0.1`；另外 Windows 挂载目录走 `9p` 文件系统，SQLite WAL 锁不可靠，会让 `agent-wechat` 创建账号返回 HTTP 500。`Dockerfile.win` 把面板监听改为 `0.0.0.0`，`docker-compose.override.yml` 把 `agent-wechat` 的数据目录迁到 Docker named volume（WSL2 原生 ext4）。
+> 为什么需要这两个补丁：Docker Desktop 的 host networking 只把容器绑定 `0.0.0.0` 的端口转发到 Windows 本机，而管理面板 `panel/server.py` 默认只监听 `127.0.0.1`；另外 Windows 挂载目录走 `9p` 文件系统，SQLite WAL 锁不可靠，会让 `agent-wechat` 创建账号返回 HTTP 500。`Dockerfile.win` 把面板监听改为 `0.0.0.0`，并给 `/app/ai/http.py` 加上 provider 级代理支持（使单个 provider 可经本地代理访问）；`docker-compose.override.yml` 把 `agent-wechat` 的数据目录迁到 Docker named volume（WSL2 原生 ext4）。
 
 ### 2. 初始化部署目录（PowerShell）
 
@@ -586,7 +586,7 @@ New-Item -ItemType Directory -Path wechat-reply -Force | Out-Null
 Set-Location wechat-reply
 
 # init 只写配置文件，使用已适配的镜像即可；不要加 -u "$(id -u):$(id -g)"
-docker run --rm -v "${PWD}:/out" michaelnext/wechat-reply:v0.1.0 init
+docker run --rm -v "${PWD}:/out" michaelnext/wechat-reply:v0.1.1 init
 ```
 
 `init` 会生成 `docker-compose.yml`、`scripts/docker-seccomp.json`、`.env` 和数据目录。在 `.env` 中确认 / 补齐：
@@ -594,7 +594,7 @@ docker run --rm -v "${PWD}:/out" michaelnext/wechat-reply:v0.1.0 init
 ```ini
 WXBOT_UID=1000
 WXBOT_GID=1000
-WXBOT_IMAGE=michaelnext/wechat-reply:v0.1.0
+WXBOT_IMAGE=michaelnext/wechat-reply:v0.1.1
 ```
 
 把本仓库根目录的 `Dockerfile.win` 和 `docker-compose.override.yml` 复制到当前部署目录。
@@ -605,7 +605,7 @@ WXBOT_IMAGE=michaelnext/wechat-reply:v0.1.0
 
 ```powershell
 docker volume create wechat-reply-agent-wechat
-docker run --rm -u root -v "${PWD}/agent-wechat:/src" -v "wechat-reply-agent-wechat:/dst" --entrypoint "" michaelnext/wechat-reply:v0.1.0 sh -c 'cp -a /src/. /dst/ && chown -R 1000:1000 /dst && chmod 700 /dst /dst/accounts /dst/daemon'
+docker run --rm -u root -v "${PWD}/agent-wechat:/src" -v "wechat-reply-agent-wechat:/dst" --entrypoint "" michaelnext/wechat-reply:v0.1.1 sh -c 'cp -a /src/. /dst/ && chown -R 1000:1000 /dst && chmod 700 /dst /dst/accounts /dst/daemon'
 ```
 
 ### 4. 启动并验证
@@ -618,9 +618,27 @@ docker exec wechat-reply-agent-wechat-1 wx-native daemon doctor
 
 `daemon doctor` 中 `disk.filesystem` 应显示 `Filesystem type: ext4`（而不是 `9p`）。浏览器打开 <http://127.0.0.1:8766/agent>，用助手号的手机微信扫码登录并配置模型密钥。
 
-### 5. 注意事项
+### 5. 可选：原生 Decisions API 打分与单 provider 代理
+
+用 chat 模型模拟打分时，单次请求常需 17～30 秒，容易触发默认 30 秒读超时（面板显示「判断失败 ReadTimeout: timed out」）。若你有原生 Decisions API（如 `gemini-decision-2`），可在 `config/config.local.toml` 中切换，只让该 provider 走 Windows 本机代理，不影响其他模型与联网请求：
+
+```toml
+[group]
+judge_timeout_seconds = 60
+
+[models.decide]
+use = "gemini/gemini-decision-2"
+
+[providers.gemini]
+proxy = "http://127.0.0.1:10808"
+```
+
+`gemini_api_key` 写在 `secrets/keys.toml`，`proxy` 字段由 `Dockerfile.win` 的补丁透传给 `httpx.post(..., proxy=...)`；`host` 网络模式下 `127.0.0.1:10808` 即 Windows 本机的代理端口。改完执行 `docker compose restart monitor` 生效。
+
+### 6. 注意事项
 
 - `agent-wechat` 守护进程的 `--listen` 被限制为回环地址（非 TLS 网络监听需要 `--network-listen`），不要改成 `0.0.0.0:6174`；面板与机器人通过同一 host 网络命名空间的 `127.0.0.1:6174` 访问它，Windows 侧只需访问面板的 8766 端口。
 - 面板无内置鉴权，改绑 `0.0.0.0` 后建议用 Windows 防火墙限制 8766 端口，不要暴露到公网或不可信网络。
+- 容器都在运行但浏览器打不开 `http://127.0.0.1:8766/agent` 时，先用 `netstat -ano | findstr :8766` 检查 Windows 侧是否有监听；若无监听，多半是 Docker Desktop 的 host networking 端口转发漏注册，执行 `docker compose restart panel` 即可恢复，无需重建镜像。
 - 若后续升级上游镜像，重新执行 `docker build --pull -f Dockerfile.win -t wechat-reply:win .` 并把 `.env` 的 `WXBOT_IMAGE` 指向新镜像，再 `docker compose up -d --force-recreate`。
 - 微信扫码登录依赖站点可达性，Windows 若开了代理或出口 IP 被风控，先关闭代理或换家用网络再试。
